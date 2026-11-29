@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.tmp.glsl
+renders/v*.png
+renders/final_*.png
+renders/part1_chain*.png
+renders/part2_winch*.png
+renders/part3_island*.png
+renders/part4_city*.png
+renders/part5_sky*.png
+renders/rev2_*.png
