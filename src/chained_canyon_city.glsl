@@ -402,94 +402,116 @@ vec2 map(vec3 p) {
         }
     }
 
-    // 2. MONUMENTAL VARIED INDUSTRIAL MEGACITY (Safe 3-neighbor Z check + safe corridor cap -> ZERO popping!)
+    // 2. MONUMENTAL INDUSTRIAL MEGACITY (Direct side-row X addressing: ZERO X-cell slicing, ZERO popping!)
     if (p.y < 20.5 && absCx < 16.5) {
-        // If inside central clear corridor, safely cap step distance to the nearest building wall so we NEVER skip a building!
-        if (absCx < 2.2) {
-            res.x = min(res.x, max(2.6 - absCx, 0.15));
-        } else {
-            vec2 cellId = domRepeatId(vec2(cx, p.z), vec2(CITY_PARCEL));
-            vec2 localXZ = vec2(cx, p.z) - cellId * CITY_PARCEL;
+        float side = (cx >= 0.0) ? 1.0 : -1.0;
+        float zId0 = domRepeatId(p.z, CITY_PARCEL);
+        float zLoc = p.z - zId0 * CITY_PARCEL;
 
+        // Two terraced industrial rows on each canyon side: front row (x=5.9) & upper cliff row (x=10.7)
+        for (int row = 0; row < 2; row++) {
+            float rowX = (row == 0) ? 5.9 : 10.7;
+            // Fast X-band skip against current best distance
+            if (abs(absCx - rowX) - 2.6 > res.x) continue;
+
+            float terraceY = (row == 0) ? -3.2 : 1.6;
             for (int dz = -1; dz <= 1; dz++) {
-                vec2 cid = cellId + vec2(0.0, float(dz));
-                float laneDist = abs(cid.x * CITY_PARCEL);
-                if (laneDist < 3.6 || laneDist > 14.5) continue;
+                float zid = zId0 + float(dz);
+                vec2 cid = vec2(side * float(row + 1), zid);
+                vec3 q = vec3(cx - side * rowX, p.y - terraceY, p.z - zid * CITY_PARCEL);
 
                 float hSeed = hash12(cid + vec2(17.0, 31.0));
                 float rSeed = hash12(cid * 5.7 + vec2(3.0, 11.0));
                 int archType = int(floor(hash12(cid * 11.3 + vec2(5.0, 9.0)) * 4.0));
-                vec4 bp = buildingProfile(cid, vec2(4.8, 12.6), vec2(1.45, 2.25));
-                float terraceY = -3.2 + smoothstep(5.0, 11.8, laneDist) * 5.6;
-                float bH = bp.x * (0.68 + 0.56 * hSeed);
-                vec3 q = vec3(cx - cid.x * CITY_PARCEL, p.y - terraceY, p.z - cid.y * CITY_PARCEL);
+                vec4 bp = buildingProfile(cid, vec2(5.2, 12.2), vec2(1.48, 2.08));
+                float bH = bp.x * (0.70 + 0.52 * hSeed);
 
-                // Fast parcel bounding box early-out (strictly conservative!)
-                if (sdBox(q - vec3(0.0, bH * 0.75, 0.0), vec3(bp.y + 1.2, bH * 0.95 + 4.2, bp.z + 1.2)) > res.x) continue;
+                // Strictly conservative bounding box early-out
+                if (sdBox(q - vec3(0.0, bH * 0.72, 0.0), vec3(bp.y + 1.0, bH * 0.92 + 4.2, bp.z + 1.0)) > res.x) continue;
 
                 float dBld = 1e5, dSteel = 1e5, dRoof = 1e5;
+
                 if (archType == 0) {
-                    // Tall Brutalist Refinery Tower with stepped crown, cornice & rooftop equipment
-                    float towerH = bH * 1.22;
-                    dBld = sdRoundBox(q - vec3(0.0, towerH * 0.5, 0.0), vec3(bp.y * 0.92, towerH * 0.5, bp.z * 0.92) - 0.04, 0.04);
-                    dBld = min(dBld, sdBox(q - vec3(0.2, towerH + 1.1, -0.15), vec3(bp.y * 0.58, 1.1, bp.z * 0.62)));
-                    // Protruding roof parapet & floor girder belts
-                    dRoof = sdBox(q - vec3(0.0, towerH + 0.10, 0.0), vec3(bp.y * 0.98, 0.12, bp.z * 0.98));
-                    vec3 qBelt = q; qBelt.y = domRepeat(qBelt.y, 2.3);
-                    dSteel = max(sdBox(qBelt, vec3(bp.y * 0.92 + 0.14, 0.08, bp.z * 0.92 + 0.14)), abs(q.y - towerH * 0.5) - towerH * 0.48);
+                    // Brutalist Stepped Refinery Tower with recessed floor bays, exo-truss & rooftop machinery
+                    float towerH = bH * 1.18;
+                    float core = sdBox(q - vec3(0.0, towerH * 0.5, 0.0), vec3(bp.y * 0.94, towerH * 0.5, bp.z * 0.94));
+                    // Carve crisp 3D horizontal floor-band shadow reveals every 2.0m!
+                    float floorGroove = abs(domRepeat(q.y, 2.0)) - 0.14;
+                    core = max(core, -max(floorGroove, -(sdBox(q - vec3(0.0, towerH * 0.5, 0.0), vec3(bp.y * 0.94 - 0.10, towerH * 0.5, bp.z * 0.94 - 0.10)))));
+                    float crown = sdBox(q - vec3(0.15 * side, towerH + 1.05, -0.15), vec3(bp.y * 0.56, 1.05, bp.z * 0.62));
+                    dBld = min(core, crown);
+                    // Protruding steel catwalk ledges & rooftop parapet
+                    vec3 qBelt = q; qBelt.y = domRepeat(qBelt.y, 2.0);
+                    float belts = max(sdBox(qBelt, vec3(bp.y * 0.94 + 0.15, 0.075, bp.z * 0.94 + 0.15)), abs(q.y - towerH * 0.5) - towerH * 0.48);
+                    float parapet = sdBoxFrame(q - vec3(0.0, towerH + 0.25, 0.0), vec3(bp.y * 0.96, 0.25, bp.z * 0.96), 0.08);
+                    dSteel = min(belts, parapet);
                 } else if (archType == 1) {
-                    // Wide Industrial Hall with overhanging roof cornice, skylight monitor & exhaust ducts
-                    float hallH = bH * 0.80;
-                    dBld = sdRoundBox(q - vec3(0.0, hallH * 0.5, 0.0), vec3(bp.y * 1.05, hallH * 0.5, bp.z * 1.03) - 0.04, 0.04);
-                    dRoof = min(sdBox(q - vec3(0.0, hallH + 0.10, 0.0), vec3(bp.y * 1.12, 0.12, bp.z * 1.10)),
-                                sdBox(q - vec3(0.0, hallH + 0.58, 0.0), vec3(bp.y * 0.48, 0.52, bp.z * 0.86)));
-                    dSteel = sdCylinder(vec3(q.y - hallH - 0.62, q.x, q.z - 0.5), bp.y * 0.85, 0.24);
+                    // Wide Heavy Industrial Foundry Hall with recessed bay ribs, clerestory monitor & exhaust ducts
+                    float hallH = bH * 0.82;
+                    dBld = sdBox(q - vec3(0.0, hallH * 0.5, 0.0), vec3(bp.y * 1.02, hallH * 0.5, bp.z * 1.02));
+                    // Pitched low-slope corrugated roof + raised skylight monitor
+                    vec3 qr = q - vec3(0.0, hallH + 0.18, 0.0);
+                    float slope = max(abs(qr.x) * 0.24 + qr.y - 0.34, -qr.y - 0.14);
+                    float mainRoof = max(slope, max(abs(qr.x) - bp.y * 1.12, abs(qr.z) - bp.z * 1.10));
+                    float monitor = sdBox(q - vec3(0.0, hallH + 0.68, 0.0), vec3(bp.y * 0.42, 0.44, bp.z * 0.84));
+                    dRoof = min(mainRoof, monitor);
+                    // Heavy exterior steel vertical wall buttresses every 1.4m
+                    vec3 qBut = vec3(abs(q.x) - bp.y * 1.02, q.y - hallH * 0.5, domRepeat(q.z, 1.45));
+                    dSteel = max(sdBox(qBut, vec3(0.14, hallH * 0.5, 0.10)), abs(q.z) - bp.z * 1.02);
                 } else if (archType == 2) {
-                    // Pitched Galvanized Corrugated Foundry with overhanging eaves & ridge cap
-                    dBld = sdRoundBox(q - vec3(0.0, bH * 0.5, 0.0), vec3(bp.y, bH * 0.5, bp.z) - 0.04, 0.04);
-                    vec3 qr = q - vec3(0.0, bH + 0.30, 0.0);
-                    float roofSlope = max(abs(qr.x) * 0.44 + qr.y - 0.58, -qr.y - 0.18);
-                    dRoof = min(max(roofSlope, max(abs(qr.x) - bp.y * 1.12, abs(qr.z) - bp.z * 1.12)),
-                                sdBox(qr - vec3(0.0, 0.62, 0.0), vec3(0.15, 0.12, bp.z * 1.11)));
-                    // Horizontal mid-wall cornice band
-                    dSteel = sdBox(q - vec3(0.0, bH * 0.52, 0.0), vec3(bp.y + 0.14, 0.10, bp.z + 0.14));
+                    // Stepped Corrugated-Roof Steelworks with cantilevered balcony & exterior conduit pipes
+                    dBld = sdBox(q - vec3(0.0, bH * 0.5, 0.0), vec3(bp.y * 0.96, bH * 0.5, bp.z * 0.96));
+                    vec3 qr = q - vec3(0.0, bH + 0.28, 0.0);
+                    float roofSlope = max(abs(qr.x) * 0.44 + qr.y - 0.56, -qr.y - 0.16);
+                    dRoof = min(max(roofSlope, max(abs(qr.x) - bp.y * 1.10, abs(qr.z) - bp.z * 1.08)),
+                                sdBox(qr - vec3(0.0, 0.60, 0.0), vec3(0.14, 0.11, bp.z * 1.08)));
+                    // Cantilevered steel service balcony facing the canyon + vertical exhaust riser pipe
+                    float balc = sdBox(q - vec3(-side * (bp.y * 0.96 + 0.32), bH * 0.58, 0.0), vec3(0.35, 0.08, bp.z * 0.88));
+                    float rail = sdBox(q - vec3(-side * (bp.y * 0.96 + 0.64), bH * 0.58 + 0.45, 0.0), vec3(0.03, 0.03, bp.z * 0.88));
+                    float riser = sdCylinder(q - vec3(-side * (bp.y * 0.96 + 0.14), bH * 0.55, bp.z * 0.55), bH * 0.55, 0.15);
+                    dSteel = min(min(balc, rail), riser);
                 } else {
-                    // Cylindrical Storage Silo Complex + Podium + Horizontal Pipe Banding
-                    float siloH = bH * 0.92;
-                    dBld = sdBox(q - vec3(0.0, 1.5, 0.0), vec3(bp.y, 1.5, bp.z));
-                    dSteel = min(sdCylinder(q - vec3(-0.65, siloH * 0.5, -0.55), siloH * 0.5, 0.95),
-                                 sdCylinder(q - vec3(0.75, siloH * 0.45, 0.65), siloH * 0.45, 0.88));
+                    // Industrial Cylindrical Storage Silos on concrete podium + catwalk bridge + structural rings
+                    float siloH = bH * 0.94;
+                    dBld = sdBox(q - vec3(0.0, 1.6, 0.0), vec3(bp.y * 0.98, 1.6, bp.z * 0.98));
+                    float s1 = sdCylinder(q - vec3(-0.58, siloH * 0.5, -0.52), siloH * 0.5, 0.92);
+                    float s2 = sdCylinder(q - vec3(0.68, siloH * 0.44, 0.58), siloH * 0.44, 0.84);
+                    vec3 qBand = q - vec3(-0.58, 0.0, -0.52); qBand.y = domRepeat(qBand.y, 1.6);
+                    float bands = max(sdCylinder(qBand, 0.06, 0.98), abs(q.y - siloH * 0.5) - siloH * 0.48);
+                    dSteel = min(min(s1, s2), bands);
                 }
 
-                // Vertical corner steel pilasters on box buildings (breaks up flat walls!)
+                // Vertical corner steel H-columns on all rectangular structures
                 if (archType < 3) {
                     vec3 qPil = vec3(abs(q.x) - bp.y * 0.96, q.y - bH * 0.5, abs(q.z) - bp.z * 0.96);
-                    dSteel = min(dSteel, sdBox(qPil, vec3(0.14, bH * 0.5, 0.14)));
+                    dSteel = min(dSteel, sdBox(qPil, vec3(0.13, bH * 0.5, 0.13)));
                 }
 
-                if (hSeed > 0.60) {
+                // Detailed tapered banded smokestack
+                if (hSeed > 0.58) {
                     float stackH = 3.2 + 3.2 * hash12(cid * 3.7);
-                    vec3 qs = q - vec3(bp.y * 0.44, bH * 0.72 + stackH * 0.62, bp.z * 0.34);
-                    float stack = sdCappedCone(qs, stackH, 0.42, 0.26);
+                    vec3 qs = q - vec3(bp.y * 0.42, bH * 0.72 + stackH * 0.62, bp.z * 0.32);
+                    float stack = sdCappedCone(qs, stackH, 0.42, 0.25);
                     vec3 qRing = qs; qRing.y = domRepeat(qRing.y, 1.35);
-                    float rings = max(sdCylinder(qRing, 0.08, 0.40), abs(qs.y) - stackH + 0.3);
-                    float crown = sdCylinder(qs - vec3(0.0, stackH - 0.18, 0.0), 0.16, 0.42);
+                    float rings = max(sdCylinder(qRing, 0.07, 0.39), abs(qs.y) - stackH + 0.3);
+                    float crown = sdCylinder(qs - vec3(0.0, stackH - 0.18, 0.0), 0.15, 0.41);
                     dSteel = min(dSteel, min(stack, min(rings, crown)));
                 }
 
+                // Silhouetted rooftop crane jib
                 if (rSeed > 0.80 && hSeed > 0.48) {
                     vec3 qc = q - vec3(0.0, bH + 2.2, 0.0);
-                    float jibDir = (cid.x > 0.0) ? -1.0 : 1.0;
                     dSteel = min(dSteel, min(sdBox(qc, vec3(0.13, 2.0, 0.13)),
-                                 sdCapsule(qc, vec3(0.0, 1.8, 0.0), vec3(jibDir * 2.3, 2.8, 0.3), 0.085)));
+                                 sdCapsule(qc, vec3(0.0, 1.8, 0.0), vec3(-side * 2.3, 2.8, 0.3), 0.085)));
                 }
 
                 if (dBld < res.x) res = vec2(dBld, MAT_BUILDING);
                 if (dSteel < res.x) res = vec2(dSteel, MAT_STEEL);
                 if (dRoof < res.x) res = vec2(dRoof, MAT_ROOF);
             }
-            res.x = min(res.x, max(1.45 * CITY_PARCEL - abs(localXZ.y), 0.10));
         }
+        // Safe Z-cell cap (no X-cell boundary exists anymore!)
+        res.x = min(res.x, max(1.45 * CITY_PARCEL - abs(zLoc), 0.10));
     }
 
     // 3. FLOATING MONOLITHS, HERO WINCH TOWERS & CONTINUOUS FORGED CHAINS (Safe 3-neighbor Z check -> ZERO popping!)
@@ -897,33 +919,34 @@ vec3 renderSample(vec2 coord) {
                 rough = mix((bldHash < 0.33) ? 0.82 : 0.38, 0.78, rust);
 
                 if (abs(nGeom.y) < 0.42 && p.y < 14.5 && p.y > -2.8) {
-                    vec2 winGrid = uvp / vec2(0.84, 1.15);
-                    float winMask = facadeWindowMask(winGrid, vec2(0.44, 0.48), vec2(fp * 1.5, fp * 1.1));
-                    float mullion = filteredGrid(winGrid * 3.0, vec2(fp * 4.0), 7.5);
+                    // Dense, realistic industrial factory bay windows (horizontal strip bays + recessed steel mullions, NOT giant cartoon squares!)
+                    vec2 winGrid = uvp / vec2(0.58, 1.05);
+                    float winMask = facadeWindowMask(winGrid, vec2(0.56, 0.38), vec2(fp * 2.1, fp * 1.2));
+                    float mullion = filteredGrid(winGrid * vec2(2.0, 2.0), vec2(fp * 4.0), 7.0);
                     float paneMask = winMask * (1.0 - mullion * 0.85);
                     vec2 wId = floor(winGrid + 0.5);
                     vec2 wLocal = fract(winGrid + 0.5) - 0.5;
-                    // Protruding window sill shadow directly below each window frame
-                    float sillShadow = smoothstep(0.08, 0.0, abs(wLocal.y + 0.28)) * smoothstep(0.28, 0.20, abs(wLocal.x)) * (1.0 - winMask);
-                    albedo *= (1.0 - sillShadow * 0.55);
+                    // Recessed lintel/sill shadow framing each industrial strip window
+                    float sillShadow = smoothstep(0.09, 0.0, abs(wLocal.y + 0.24)) * smoothstep(0.32, 0.22, abs(wLocal.x)) * (1.0 - winMask);
+                    albedo *= (1.0 - sillShadow * 0.62);
 
+                    // Industrial floor-band occupancy (whole workshop strips lit or dark, not random checkerboard!)
                     float floorRand = hash12(vec2(wId.y, floor(p.z / CITY_PARCEL)));
-                    float isLit = step(mix(0.82, 0.52, step(0.45, floorRand)), hash13(vec3(wId, floor(p.z / CITY_PARCEL))));
-                    isLit = mix(0.20, isLit, 1.0 - smoothstep(0.35, 1.3, fp));
+                    float bayRand   = hash12(vec2(floor(wId.x * 0.5), wId.y + floor(p.z / CITY_PARCEL) * 7.0));
+                    float isLit = step(mix(0.84, 0.42, step(0.52, floorRand)), bayRand);
+                    isLit = mix(0.18, isLit, 1.0 - smoothstep(0.30, 1.2, fp));
 
-                    float typeRand = hash12(wId * 7.3 + floorRand * 19.0);
-                    vec3 winCol = (typeRand < 0.26) ? srgbToLinear(vec3(0.58, 0.82, 0.96))
-                                : (typeRand < 0.78) ? blackbody(2600.0 + 700.0 * typeRand)
-                                : blackbody(1950.0);
-                    float intensity = (typeRand < 0.26) ? 2.0 : (typeRand < 0.78) ? 2.5 : 4.8;
-                    // Realistic interior gradient (brighter toward ceiling/center, darker near mullions/blinds)
-                    float blind = 0.72 + 0.28 * sin(wLocal.y * 26.0);
-                    float coreGrad = 1.0 - saturate(length(wLocal * vec2(1.4, 1.8) + vec2(0.0, 0.08)));
-                    emission = winCol * paneMask * isLit * intensity * (0.45 + 0.70 * coreGrad) * blind;
-                    // Unlit windows behave as dark reflective architectural glass (reflecting the blue canyon sky!)
-                    albedo = mix(albedo, srgbToLinear(vec3(0.03, 0.045, 0.065)), paneMask * (1.0 - isLit));
-                    rough  = mix(rough, 0.09, paneMask * (1.0 - isLit));
-                    metal  = mix(metal, 0.15, paneMask * (1.0 - isLit));
+                    float typeRand = hash12(vec2(floor(wId.x * 0.5), wId.y * 3.1) + floorRand * 19.0);
+                    vec3 winCol = (typeRand < 0.24) ? srgbToLinear(vec3(0.58, 0.82, 0.96))
+                                : (typeRand < 0.78) ? blackbody(2550.0 + 650.0 * typeRand)
+                                : blackbody(1900.0);
+                    float intensity = (typeRand < 0.24) ? 1.8 : (typeRand < 0.78) ? 2.4 : 4.6;
+                    float coreGrad = 1.0 - saturate(length(wLocal * vec2(1.2, 2.2) + vec2(0.0, 0.06)));
+                    emission = winCol * paneMask * isLit * intensity * (0.45 + 0.72 * coreGrad);
+                    // Unlit windows: dark sky-reflective industrial glazing
+                    albedo = mix(albedo, srgbToLinear(vec3(0.025, 0.038, 0.055)), paneMask * (1.0 - isLit));
+                    rough  = mix(rough, 0.10, paneMask * (1.0 - isLit));
+                    metal  = mix(metal, 0.18, paneMask * (1.0 - isLit));
                 }
             } else if (matId < 6.5) {
                 float stripe = filteredStripes((uvp.x + uvp.y) * 2.0, fp * 2.4);
