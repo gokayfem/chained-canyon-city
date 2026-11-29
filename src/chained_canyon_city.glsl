@@ -153,14 +153,14 @@ float sdCable(vec3 p, vec3 a, vec3 b, float sag, float rad) {
     return (length(p - cPos) - rad) * 0.85;
 }
 
-// ---- [2] Fast 2D-Driven Solid Fractured Cliff Massif Field (3.5x faster than 3D fBm!) ----
+// ---- [2] Eroded Geological Canyon Cliff Field (shader-skills erodedFbm + ridgedFbm!) ----
+// Uses slope-damped erodedFbm for authentic vertical erosion gullies, rock buttresses & talus ledges!
 float cliffMassifField(vec3 p, float sideSign) {
-    vec2 wallUV = vec2(p.z * 0.075 + sideSign * 3.1, p.y * 0.095);
-    float broadBlocks = fbm(wallUV, 2) * 2.55;
-    float shelfPhase = p.y * 0.42 + fbm(p.xz * 0.055 + sideSign * 2.0, 2) * 1.4;
-    float shelves = sin(shelfPhase) * 0.62;
-    float fractures = fbm(vec2(p.z * 0.15 + p.y * 0.08, p.y * 0.16) + sideSign * 5.0, 2) * 0.78;
-    return broadBlocks + shelves + fractures;
+    vec2 wallUV = vec2(p.z * 0.085 + sideSign * 3.7, p.y * 0.105);
+    float eroded = erodedFbm(wallUV, 4) * 3.1;
+    float ridges = ridgedFbm(wallUV * 0.75 + vec2(1.4, 2.3), 3) * 1.45;
+    float shelf  = sin(p.y * 0.48 + fbm(p.xz * 0.06 + sideSign * 2.0, 2) * 1.6) * 0.45;
+    return eroded + ridges + shelf;
 }
 
 // ---- [3] Multi-Lobe Floating Rock Monolith (Tightly Bounded — Zero Wasted Noise!) ----
@@ -176,13 +176,13 @@ vec2 sdFloatingIsland(vec3 p, vec3 center, float scale, float seed, bool hasRig,
     float base  = smin(smin(core, lobe1, 1.5), smin(lobe2, keel, 1.5), 1.5);
 
     vec2 res = vec2((base + 0.4) * scale, MAT_ROCK);
-    // Only evaluate rock noise when actually near the cone surface!
+    // Only evaluate eroded geological rock displacement when near the island surface!
     if (base < 2.8) {
-        float yS = q.y * 1.65 + fbm(q.xz * 0.15 + seed, 2) * 1.05;
-        float islStrata = (sin(yS) + 0.32 * sin(yS * 2.0)) * 0.34;
-        float islCrag = ridgedFbm(q.xz * 0.17 + vec2(seed * 3.0, q.y * 0.09), 2) * 1.40
-                      + fbm(q.xz * 0.28 + q.y * 0.22 + seed, 2) * 1.05;
-        float dRock = (base - (islStrata + islCrag) + 1.05) * 0.48 * scale;
+        vec2 rockUV = vec2(q.x * 0.19 + q.z * 0.16 + seed * 2.0, q.y * 0.16);
+        float eroded = erodedFbm(rockUV, 4) * 1.95;
+        float crag   = ridgedFbm(q.xz * 0.18 + vec2(seed * 3.0, q.y * 0.10), 3) * 1.25;
+        float strata = sin(q.y * 1.85 + fbm(q.xz * 0.16 + seed, 2) * 1.2) * 0.28;
+        float dRock  = (base - (eroded + crag + strata) + 1.35) * 0.46 * scale;
         float wfNotch = sdCapsule(q, vec3(3.1, 5.4, -0.5), vec3(6.8, 2.6, -0.5), 1.05) * scale;
         res.x = smax(dRock, -wfNotch, 0.45 * scale);
     }
@@ -373,23 +373,26 @@ float mapCoarse(vec3 p) {
 vec2 map(vec3 p) {
     float cx = p.x - canyonX(p.z);
 
-    // 1. SOLID BLOCKY FRACTURED CANYON CLIFFS (Fast 2D fBm + Smooth Envelope!)
-    vec2 res = vec2(p.y + 3.4, MAT_ROCK);
+    // 1. ERODED GEOLOGICAL CANYON CLIFFS + WET ROCKY GORGE FLOOR
+    float floorH = -3.4 + 0.65 * erodedFbm(p.xz * 0.12, 3);
+    vec2 res = vec2((p.y - floorH) * 0.75, MAT_ROCK);
 
     float wallProfile = 10.6 + 1.8 * sin(p.z * 0.075 + 0.5) + 0.36 * max(p.y - 6.0, 0.0);
     float absCx = abs(cx);
     float dWallBase = wallProfile - absCx;
 
-    if (dWallBase < 8.5) {
-        float env = smoothstep(8.5, 4.0, dWallBase);
+    if (dWallBase < 9.0) {
+        float env = smoothstep(9.0, 4.2, dWallBase);
         float massif = cliffMassifField(p, sign(cx)) * env;
-        float dWall = (dWallBase + massif - 0.85 * env) * 0.58;
+        // Unified eroded cliff massif — foliage grows organically by slope/altitude instead of separate clay blobs!
+        float dWall = (dWallBase + massif - 1.65 * env) * 0.52;
         if (dWall < res.x) res = vec2(dWall, MAT_ROCK);
 
-        if (p.y > 5.2 && dWallBase < 5.5) {
-            float ledgeMask = smoothstep(5.2, 11.0, p.y) * env;
-            float canopy = billowFbm(vec2(p.z * 0.22 + sign(cx) * 3.0, p.y * 0.24), 2) * 2.25;
-            float dFol = (dWallBase - 1.35 * ledgeMask + massif * 0.35 - canopy * ledgeMask) * 0.62;
+        // Localized tree-crown canopy clusters ONLY high along the upper rim ledges (y > 14.5)
+        if (p.y > 14.5 && dWallBase < 4.5) {
+            float rimMask = smoothstep(14.5, 20.0, p.y) * env;
+            float crowns = billowFbm(vec2(p.z * 0.34 + sign(cx) * 3.0, p.y * 0.30), 2) * 1.45;
+            float dFol = (dWallBase - 0.65 * rimMask + massif * 0.45 - crowns * rimMask) * 0.58;
             if (dFol < res.x) res = vec2(dFol, MAT_FOLIAGE);
         }
     }
@@ -757,24 +760,46 @@ vec3 renderSample(vec2 coord) {
         float bumpFade = 1.0 - smoothstep(18.0, 68.0, hit.x);
 
         if (matId < 1.5) {
-            // SOLID FRACTURED CLIFF ROCK (crisp selective strata + rock micro-grain!)
-            float steepMask = smoothstep(0.35, 0.78, 1.0 - abs(nGeom.y));
+            // PHOTOREALISTIC ERODED TERRAIN (shader-skills alpine-valley slope/altitude/strata + footprint filtering!)
+            float detailKeep = 1.0 - smoothstep(0.015, 0.16, fp);
+            float steepMask  = smoothstep(0.30, 0.72, 1.0 - abs(nGeom.y));
+
             if (bumpFade > 0.01) {
-                float e = 0.045;
-                vec2 ruv = vec2(p.x + p.z, p.y);
-                float h0 = fbm(ruv * 1.15, 3) * 0.55 + sin(p.y * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
-                float hx = fbm((ruv + vec2(e, 0.0)) * 1.15, 3) * 0.55 + sin(p.y * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
-                float hy = fbm((ruv + vec2(0.0, e)) * 1.15, 3) * 0.55 + sin((p.y + e) * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
+                float e = max(0.035, fp * 0.65);
+                vec2 ruv = vec2(p.x * 0.75 + p.z * 0.75, p.y);
+                float h0 = erodedFbm(ruv * 0.65, 3) * 0.55 + fbm(ruv * 3.2, 2) * 0.20 * detailKeep + sin(p.y * 3.6 + fbm(p.xz * 0.25, 2) * 1.4) * 0.12 * steepMask;
+                float hx = erodedFbm((ruv + vec2(e, 0.0)) * 0.65, 3) * 0.55 + fbm((ruv + vec2(e, 0.0)) * 3.2, 2) * 0.20 * detailKeep + sin(p.y * 3.6 + fbm(p.xz * 0.25, 2) * 1.4) * 0.12 * steepMask;
+                float hy = erodedFbm((ruv + vec2(0.0, e)) * 0.65, 3) * 0.55 + fbm((ruv + vec2(0.0, e)) * 3.2, 2) * 0.20 * detailKeep + sin((p.y + e) * 3.6 + fbm(p.xz * 0.25, 2) * 1.4) * 0.12 * steepMask;
                 vec3 g = vec3(hx - h0, hy - h0, hx - h0) / e;
                 g -= nGeom * dot(g, nGeom);
-                n = normalize(nGeom - g * 0.085 * bumpFade);
+                n = normalize(nGeom - g * 0.14 * bumpFade);
             }
-            float broadTone = fbm(vec2(p.x * 0.22 + p.z * 0.22, p.y * 0.24), 3);
-            float fineStrata = (0.5 + 0.5 * sin(p.y * 2.8 + broadTone * 1.4)) * steepMask;
-            albedo = mix(srgbToLinear(vec3(0.085, 0.088, 0.092)), srgbToLinear(vec3(0.34, 0.31, 0.26)), smoothstep(-0.3, 0.55, broadTone * 0.7 + fineStrata * 0.35));
-            float moss = smoothstep(0.32, 0.72, n.y) * smoothstep(2.0, 10.0, p.y);
-            albedo = mix(albedo, srgbToLinear(vec3(0.075, 0.21, 0.055)), moss * 0.90);
-            rough = mix(0.88, 0.72, moss);
+
+            // Footprint-filtered fine rock grain + geological sedimentary color bands
+            float macroVar = 0.5 + 0.5 * fbm(vec2(p.x * 0.18 + p.z * 0.18, p.y * 0.20), 3);
+            float grain    = 0.5 + 0.5 * fbm(vec2(p.x * 2.8 + p.z * 2.8, p.y * 2.6), 3) * detailKeep;
+            float strata   = 0.5 + 0.5 * sin(p.y * 4.8 + fbm(p.xz * 0.35, 2) * 2.2);
+
+            // Multi-tone natural basalt / warm sandstone / weathered scree rock
+            vec3 darkBasalt  = srgbToLinear(vec3(0.085, 0.088, 0.095));
+            vec3 warmSand    = srgbToLinear(vec3(0.32, 0.28, 0.23));
+            vec3 coolGranite = srgbToLinear(vec3(0.19, 0.20, 0.21));
+            vec3 rockCol = mix(darkBasalt, warmSand, smoothstep(0.15, 0.85, macroVar * 0.65 + grain * 0.35));
+            rockCol = mix(rockCol, coolGranite, smoothstep(0.3, 0.75, 1.0 - macroVar) * 0.45);
+            rockCol *= (0.82 + 0.22 * strata * steepMask * detailKeep);
+
+            // Organic slope + altitude tropical moss & jungle undergrowth on rock benches & ledges!
+            float vegBreakup = 0.22 * fbm(vec2(p.x * 0.45 + p.z * 0.45, p.y * 0.4), 2);
+            float mossMask = smoothstep(0.28, 0.68, n.y + vegBreakup) * smoothstep(2.5, 9.5, p.y);
+            vec3 deepMoss   = srgbToLinear(vec3(0.032, 0.095, 0.028));
+            vec3 sunlitMoss = srgbToLinear(vec3(0.15, 0.26, 0.065));
+            vec3 vegCol = mix(deepMoss, sunlitMoss, saturate(grain * 0.75 + n.y * 0.35));
+
+            // Damp darker rock near the deep canyon floor (wet river gorge!)
+            float wetness = smoothstep(-0.5, -3.2, p.y);
+            albedo = mix(rockCol, vegCol, mossMask * 0.92);
+            albedo *= (1.0 - 0.35 * wetness);
+            rough = mix(mix(0.86, 0.72, mossMask), 0.24, wetness);
         } else if (matId < 2.5) {
             // LUSH TROPICAL JUNGLE CANOPY & VINES (restored crisp leafy micro-normal detail!)
             if (bumpFade > 0.01) {
