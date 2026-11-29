@@ -15,7 +15,7 @@
 
 #define DEBUG_MODE 0      // 0 final | 1 dist | 2 normals | 3 material IDs | 4 steps | 5 god-rays
 #define CAMERA_PRESET 0   // 0 endless flythrough | 1 bridge vista | 2 winch/catenary | 3 chain close | 4 hero winch-to-island
-#define QUALITY 1         // 1 real-time 60fps | 2 high | 3 ultra (4x AA for stills)
+#define QUALITY 2         // 1 fast | 2 high-detail 20fps | 3 ultra (4x AA for stills)
 
 // ---- Art Direction Controls ----
 const float FLY_SPEED      = 2.6;
@@ -515,50 +515,49 @@ vec2 map(vec3 p) {
     return res;
 }
 
-// ---- Fast Adaptive Sphere Tracer (96 steps max vs 256!) ----
+// ---- Fast Adaptive Sphere Tracer (124 steps at QUALITY=2 for crisp silhouettes!) ----
 vec3 fastRaymarch(vec3 ro, vec3 rd, float tmin, float tmax) {
-    int maxSteps = (QUALITY == 1) ? 92 : 136;
+    int maxSteps = (QUALITY == 1) ? 92 : 124;
     float t = tmin;
     float mat = -1.0;
     float steps = 0.0;
     for (int i = ZERO; i < maxSteps; i++) {
         vec2 h = map(ro + rd * t);
         steps = float(i);
-        float eps = max(0.0018, 0.0016 * t);
+        float eps = max(0.0014, 0.0012 * t);
         if (h.x < eps) {
             mat = h.y;
             return vec3(t, mat, steps);
         }
-        t += h.x * 0.90;
+        t += h.x * 0.88;
         if (t > tmax) break;
     }
     return vec3(-1.0, -1.0, steps);
 }
 
-// ---- Fast 14-Step Soft Shadow (5x faster than full 64-step softShadow!) ----
+// ---- Fast 18-Step Soft Shadow ----
 float fastShadow(vec3 ro, vec3 rd, float tmax) {
     float res = 1.0;
-    float t = 0.18;
-    for (int i = ZERO; i < 14; i++) {
-        // Use full map only for near contact shadows (t < 8), coarse canyon/island occluder beyond!
-        float h = (t < 8.5) ? map(ro + rd * t).x : mapCoarse(ro + rd * t);
-        res = min(res, 10.0 * h / t);
+    float t = 0.14;
+    for (int i = ZERO; i < 18; i++) {
+        float h = (t < 11.0) ? map(ro + rd * t).x : mapCoarse(ro + rd * t);
+        res = min(res, 11.0 * h / t);
         if (res < 0.02) return 0.0;
-        t += clamp(h, 0.25, 4.8);
+        t += clamp(h, 0.18, 4.2);
         if (t > tmax) break;
     }
     return saturate(res);
 }
 
-// ---- Fast 3-Step AO ----
+// ---- Fast 4-Step AO ----
 float fastAO(vec3 p, vec3 n) {
     float occ = 0.0;
     float sca = 1.0;
-    for (int i = 1; i <= 3; i++) {
-        float h = 0.12 + 0.28 * float(i);
+    for (int i = 1; i <= 4; i++) {
+        float h = 0.08 + 0.24 * float(i);
         float d = map(p + n * h).x;
         occ += (h - d) * sca;
-        sca *= 0.65;
+        sca *= 0.68;
     }
     return saturate(1.0 - 1.35 * occ);
 }
@@ -755,37 +754,57 @@ vec3 renderSample(vec2 coord) {
         float rough = 0.7;
         float metal = 0.0;
         vec3 emission = vec3(0.0);
-        float bumpFade = 1.0 - smoothstep(14.0, 46.0, hit.x);
+        float bumpFade = 1.0 - smoothstep(18.0, 68.0, hit.x);
 
         if (matId < 1.5) {
-            // SOLID FRACTURED CLIFF ROCK (fast 2D-driven bump!)
+            // SOLID FRACTURED CLIFF ROCK (crisp selective strata + rock micro-grain!)
             float steepMask = smoothstep(0.35, 0.78, 1.0 - abs(nGeom.y));
             if (bumpFade > 0.01) {
-                float e = 0.05;
+                float e = 0.045;
                 vec2 ruv = vec2(p.x + p.z, p.y);
-                float h0 = fbm(ruv * 0.85, 2) * 0.55 + sin(p.y * 2.8) * 0.12 * steepMask;
-                float hx = fbm((ruv + vec2(e, 0.0)) * 0.85, 2) * 0.55 + sin(p.y * 2.8) * 0.12 * steepMask;
-                float hy = fbm((ruv + vec2(0.0, e)) * 0.85, 2) * 0.55 + sin((p.y + e) * 2.8) * 0.12 * steepMask;
+                float h0 = fbm(ruv * 1.15, 3) * 0.55 + sin(p.y * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
+                float hx = fbm((ruv + vec2(e, 0.0)) * 1.15, 3) * 0.55 + sin(p.y * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
+                float hy = fbm((ruv + vec2(0.0, e)) * 1.15, 3) * 0.55 + sin((p.y + e) * 2.8 + fbm(p.xz * 0.22, 2) * 1.2) * 0.14 * steepMask;
                 vec3 g = vec3(hx - h0, hy - h0, hx - h0) / e;
                 g -= nGeom * dot(g, nGeom);
-                n = normalize(nGeom - g * 0.075 * bumpFade);
+                n = normalize(nGeom - g * 0.085 * bumpFade);
             }
-            float broadTone = fbm(vec2(p.x * 0.22 + p.z * 0.22, p.y * 0.24), 2);
+            float broadTone = fbm(vec2(p.x * 0.22 + p.z * 0.22, p.y * 0.24), 3);
             float fineStrata = (0.5 + 0.5 * sin(p.y * 2.8 + broadTone * 1.4)) * steepMask;
             albedo = mix(srgbToLinear(vec3(0.085, 0.088, 0.092)), srgbToLinear(vec3(0.34, 0.31, 0.26)), smoothstep(-0.3, 0.55, broadTone * 0.7 + fineStrata * 0.35));
             float moss = smoothstep(0.32, 0.72, n.y) * smoothstep(2.0, 10.0, p.y);
             albedo = mix(albedo, srgbToLinear(vec3(0.075, 0.21, 0.055)), moss * 0.90);
             rough = mix(0.88, 0.72, moss);
         } else if (matId < 2.5) {
-            // LUSH TROPICAL JUNGLE CANOPY & VINES
-            float lv = fbm(vec2(p.x * 1.1 + p.z * 0.8, p.y * 1.1), 2);
+            // LUSH TROPICAL JUNGLE CANOPY & VINES (restored crisp leafy micro-normal detail!)
+            if (bumpFade > 0.01) {
+                float e = 0.045;
+                vec2 fuv = vec2(p.x * 2.1 + p.z * 1.9, p.y * 2.0);
+                float h0 = billowFbm(fuv, 3) * 0.72 + fbm(fuv * 2.6, 2) * 0.28;
+                float hx = billowFbm(fuv + vec2(e, 0.0), 3) * 0.72 + fbm((fuv + vec2(e, 0.0)) * 2.6, 2) * 0.28;
+                float hy = billowFbm(fuv + vec2(0.0, e), 3) * 0.72 + fbm((fuv + vec2(0.0, e)) * 2.6, 2) * 0.28;
+                vec3 g = vec3(hx - h0, hy - h0, hx - h0) / e;
+                g -= nGeom * dot(g, nGeom);
+                n = normalize(nGeom - g * 0.22 * bumpFade);
+            }
+            float lv = fbm(vec2(p.x * 1.1 + p.z * 0.8, p.y * 1.1), 3);
             albedo = mix(srgbToLinear(vec3(0.028, 0.082, 0.026)), srgbToLinear(vec3(0.16, 0.31, 0.075)), saturate(0.45 + lv * 0.70 + n.y * 0.25));
             rough = 0.76;
         } else if (matId < 3.5) {
-            // CONTINUOUS FORGED-METAL ANCHOR CHAIN
+            // CONTINUOUS FORGED-METAL ANCHOR CHAIN (restored hand-forged cast metal micro-normal grain!)
             vec3 meta; float lid;
             getClosestChainMeta(p, meta, lid);
-            float patNoise = saturate(0.5 + 0.5 * fbm(vec2(p.x + p.z, p.y) * 1.8 + lid * 1.7, 2));
+            if (bumpFade > 0.01 && hit.x < 34.0) {
+                float e = 0.010;
+                vec2 cuv = vec2(p.x + p.z, p.y);
+                float h0 = fbm(cuv * 3.8, 3) * 0.55 + fbm(cuv * 14.0, 2) * 0.18;
+                float hx = fbm((cuv + vec2(e, 0.0)) * 3.8, 3) * 0.55 + fbm((cuv + vec2(e, 0.0)) * 14.0, 2) * 0.18;
+                float hy = fbm((cuv + vec2(0.0, e)) * 3.8, 3) * 0.55 + fbm((cuv + vec2(0.0, e)) * 14.0, 2) * 0.18;
+                vec3 g = vec3(hx - h0, hy - h0, hx - h0) / e;
+                g -= nGeom * dot(g, nGeom);
+                n = normalize(nGeom - g * 0.013 * (1.0 - smoothstep(10.0, 34.0, hit.x)));
+            }
+            float patNoise = saturate(0.5 + 0.5 * fbm(vec2(p.x + p.z, p.y) * 1.9 + lid * 1.7, 3));
             float oxideMask = smoothstep(0.68, 0.20, ao) * (0.55 + 0.45 * patNoise);
             float wearMask  = saturate(meta.x * 1.25 + meta.y * patNoise * 0.42);
 
